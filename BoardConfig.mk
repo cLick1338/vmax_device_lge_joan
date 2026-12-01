@@ -16,6 +16,9 @@ TARGET_BOOTANIMATION := $(DEVICE_PATH)/bootanimation/bootanimation.zip
 
 # Kernel
 TARGET_KERNEL_CONFIG := lineageos_joan_defconfig
+ifeq ($(VMAX_LEAN),true)
+TARGET_KERNEL_CONFIG += vmax_lean.config
+endif
 
 # Releasetools
 TARGET_RELEASETOOLS_EXTENSIONS := $(DEVICE_PATH)/releasetools

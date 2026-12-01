@@ -2,6 +2,13 @@
 # Vmax
 set -eo pipefail
 
+for arg; do
+    case "$arg" in
+        --lean) export VMAX_LEAN=true ;; # drop non-essential kernel/log debugging
+        *) echo "usage: $0 [--lean]" >&2; exit 2 ;;
+    esac
+done
+
 cd "$(dirname "$(realpath "$0")")/../../.."
 export LINEAGE_BUILDTYPE=RELEASE
 python3 device/lge/joan/release.py keys

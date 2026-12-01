@@ -17,6 +17,14 @@ PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/configs/libnfc-nci.conf:$(TARGET_COPY_OUT_VENDOR)/etc/libnfc-nci.conf \
     $(DEVICE_PATH)/configs/libnfc-nxp.conf:$(TARGET_COPY_OUT_VENDOR)/etc/libnfc-nxp.conf
 
+# Lean release (build-release.sh --lean): no D/V logs, no klog mirroring in logcat
+ifeq ($(VMAX_LEAN),true)
+PRODUCT_SYSTEM_PROPERTIES += \
+    persist.log.tag=I \
+    ro.logd.kernel=false \
+    ro.vmax.lean=true
+endif
+
 # Releasetools
 PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/releasetools/device_check.sh:install/bin/device_check.sh
