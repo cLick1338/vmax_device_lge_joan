@@ -2,10 +2,12 @@
 # Vmax
 set -eo pipefail
 
+export VMAX_LEAN="${VMAX_LEAN:-true}" # lean by default: drop non-essential kernel/log debugging
 for arg; do
     case "$arg" in
-        --lean) export VMAX_LEAN=true ;; # drop non-essential kernel/log debugging
-        *) echo "usage: $0 [--lean]" >&2; exit 2 ;;
+        --fat) export VMAX_LEAN=false ;; # keep full kernel/log debugging
+        --lean) export VMAX_LEAN=true ;;
+        *) echo "usage: $0 [--fat]" >&2; exit 2 ;;
     esac
 done
 
