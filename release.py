@@ -123,12 +123,9 @@ def sign(target, output):
     with zipfile.ZipFile(target) as archive:
         variant = properties(archive).get("ro.build.type")
         verify_props(properties(archive), signed=False, variant=variant)
-        lean = "-lean" if properties(archive).get("ro.vmax.lean") == "true" else ""
-    build_number = re.sub(
-        r"[^A-Za-z0-9._-]", "_", os.environ.get("BUILD_NUMBER", "unknown"))
-    ota = output / f"vmax_joan-{variant}{lean}-{build_number}-signed-ota.zip"
-    if ota.exists():
-        raise RuntimeError(f"Refusing to overwrite release artifact: {ota}")
+        lean = "l" if properties(archive).get("ro.vmax.lean") == "true" else ""
+    code = {"user": "u", "userdebug": "ud"}.get(variant, variant) + lean
+    date = re.sub(r"\D", "", os.environ.get("BUILD_NUMBER", ""))[:8] or "unknown"
     host = ROOT / os.environ.get("OUT_DIR", "out") / "host/linux-x86/bin"
     java = Path(os.environ.get("ANDROID_JAVA_HOME", ROOT / "prebuilts/jdk/jdk21/linux-x86"))
     os.environ["PATH"] = os.pathsep.join((str(host), str(java / "bin"), os.environ["PATH"]))
@@ -169,16 +166,22 @@ def sign(target, output):
                          "--extra_apex_payload_key", f"{entry['name']}={key}.pem"))
     with tempfile.TemporaryDirectory(prefix=".sign-", dir=output) as temporary:
         signed = Path(temporary) / "signed-target_files.zip"
-        staged_ota = Path(temporary) / ota.name
+        staged_ota = Path(temporary) / "ota.zip"
         run(*args, target, signed)
         with zipfile.ZipFile(signed) as archive:
             props = properties(archive)
             verify_props(props, signed=True, variant=variant)
         run(host / "ota_from_target_files", "-k", KEYS / "releasekey",
             "--block", "--backup=true", signed, staged_ota)
+        with staged_ota.open("rb") as stream:
+            tag = date + hashlib.file_digest(stream, "sha256").hexdigest()[:4]
+        ota = output / f"vmax_joan-{code}-{tag}.zip"
+        if ota.exists():
+            raise RuntimeError(f"Refusing to overwrite release artifact: {ota}")
+        staged_ota = staged_ota.rename(Path(temporary) / ota.name)
         staged_json = Path(temporary) / "update.json"
         staged_json.write_text(
-            json.dumps(update_manifest(staged_ota, props, build_number), indent=2) + "\n",
+            json.dumps(update_manifest(staged_ota, props, tag), indent=2) + "\n",
             encoding="utf-8")
         staged_ota.replace(ota)
         staged_json.replace(output / "update.json")
