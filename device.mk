@@ -34,3 +34,6 @@ PRODUCT_SOONG_NAMESPACES += \
 
 # Inherit proprietary blobs
 $(call inherit-product, vendor/lge/joan/joan-vendor.mk)
+
+# LG V30 Stock Camera
+$(call inherit-product-if-exists, vendor/lge/joan-camera/camera.mk)
