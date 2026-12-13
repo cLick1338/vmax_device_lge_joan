@@ -2,7 +2,7 @@
 # Vmax
 set -eo pipefail
 
-export VMAX_LEAN="${VMAX_LEAN:-true}" # lean by default: drop non-essential kernel/log debugging
+# Build settings, lean by default, come from vendorsetup.sh through envsetup.sh
 delta= delta_base=
 for arg; do
     case "$arg" in
@@ -15,10 +15,6 @@ for arg; do
 done
 
 cd "$(dirname "$(realpath "$0")")/../../.."
-export LINEAGE_BUILDTYPE=RELEASE
-# ccache only reaches the inline kernel build; makes lean<->full config switches cheap
-if [ -z "$CCACHE_EXEC" ] && command -v ccache >/dev/null; then export CCACHE_EXEC="$(command -v ccache)"; fi
-[ -n "$CCACHE_EXEC" ] && export USE_CCACHE=1
 export PYTHONDONTWRITEBYTECODE=1
 if [ -n "$delta" ]; then delta_base="$(python3 device/lge/joan/release.py delta-base $delta_base)"; fi
 python3 device/lge/joan/release.py keys
