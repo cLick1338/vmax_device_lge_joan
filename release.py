@@ -7,16 +7,21 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote
 import zipfile
+
+import delta
 
 
 ROOT = Path(__file__).resolve().parents[3]
 KEYS = ROOT / ".repo/local_keys/joan"
 BASE_KEYS = ("releasekey", "platform", "shared", "media", "networkstack",
              "bluetooth", "nfc", "sdk_sandbox")
+NEED_RAM = 16  # GiB of temporary files a full OTA can need
 SUBJECT = "/O=Vmax/OU=joan/CN=joan release"
 
 
@@ -115,7 +120,64 @@ def update_manifest(ota, props, build_number):
     }]}
 
 
-def sign(target, output):
+def connected_build():
+    """Return the build number of the connected joan, or None."""
+    adb = os.environ.get("JOAN_ADB") or shutil.which("adb") or (
+        "/mnt/c/Program Files/platform-tools/adb.exe")
+    if not Path(adb).exists():
+        return None
+    try:
+        # adb.exe rejects the WSL path as its working directory
+        answer = subprocess.run(
+            [adb, "shell", "getprop ro.product.device; getprop ro.build.version.incremental"],
+            capture_output=True, text=True, timeout=15, cwd="/mnt/c" if adb.endswith(".exe") else ROOT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = answer.stdout.split()
+    return lines[1] if answer.returncode == 0 and len(lines) == 2 and lines[0] == "joan" else None
+
+
+def delta_base(build):
+    """Pick the build a delta starts from: as given, else the connected phone's, else the newest."""
+    origin = "given"
+    if not build:
+        build, origin = connected_build(), "connected phone"
+    if not build:
+        build, origin = delta.newest_record(), "newest record, no phone connected"
+    if not build:
+        raise RuntimeError("No recorded builds to make a delta from; make a full build first")
+    delta.load_record(build)
+    print(f"Delta base: {build} ({origin})", file=sys.stderr, flush=True)
+    return build
+
+
+def full_ota(host, signed, work, output, code, date, props):
+    staged_ota = work / "ota.zip"
+    run(host / "ota_from_target_files", "-k", KEYS / "releasekey",
+        "--block", "--backup=true", signed, staged_ota)
+    with staged_ota.open("rb") as stream:
+        tag = date + hashlib.file_digest(stream, "sha256").hexdigest()[:4]
+    ota = output / f"vmax_joan-{code}-{tag}.zip"
+    if ota.exists():
+        raise RuntimeError(f"Refusing to overwrite release artifact: {ota}")
+    # Same name while staged: the manifest records it
+    staged_ota = staged_ota.rename(work / ota.name)
+    manifest = json.dumps(update_manifest(staged_ota, props, tag), indent=2) + "\n"
+    partial, partial_json = output / f".{ota.name}.partial", output / ".update.json.partial"
+    try:
+        shutil.move(staged_ota, partial)
+        partial_json.write_text(manifest, encoding="utf-8")
+        partial.replace(ota)
+        partial_json.replace(output / "update.json")
+    finally:
+        partial.unlink(missing_ok=True)
+        partial_json.unlink(missing_ok=True)
+    print(f"\nINSTALL IN RECOVERY (ADB SIDELOAD): {ota}")
+    print(f"UPDATE MANIFEST: {output / 'update.json'}")
+
+
+def sign(target, output, base=None):
+    source = delta.load_record(base) if base else None
     make_base_keys()
     target = target.resolve()
     output = output.resolve()
@@ -129,7 +191,9 @@ def sign(target, output):
     host = ROOT / os.environ.get("OUT_DIR", "out") / "host/linux-x86/bin"
     java = Path(os.environ.get("ANDROID_JAVA_HOME", ROOT / "prebuilts/jdk/jdk21/linux-x86"))
     os.environ["PATH"] = os.pathsep.join((str(host), str(java / "bin"), os.environ["PATH"]))
-    args = [host / "sign_target_files_apks", "-o", "-d", KEYS]
+    args = [ROOT / "prebuilts/build-tools/linux-x86/bin/py3-cmd",
+            Path(__file__).with_name("fast_sign.py"), host / "sign_target_files_apks",
+            "-o", "-d", KEYS]
     with zipfile.ZipFile(target) as archive:
         apks = list(records(archive.read("META/apkcerts.txt")))
         installed = {Path(name).name for name in archive.namelist()
@@ -164,29 +228,29 @@ def sign(target, output):
             key = make_key(name, apex=True)
             args.extend(("--extra_apks", f"{entry['name']}={key}",
                          "--extra_apex_payload_key", f"{entry['name']}={key}.pem"))
-    with tempfile.TemporaryDirectory(prefix=".sign-", dir=output) as temporary:
-        signed = Path(temporary) / "signed-target_files.zip"
-        staged_ota = Path(temporary) / "ota.zip"
-        run(*args, target, signed)
+    with delta.workspace(output, NEED_RAM) as work:
+        signed = work / "signed-target_files.zip"
+        run(*args, target, signed, env={**os.environ, "TMPDIR": str(work)})
+        os.environ["TMPDIR"] = str(work)
         with zipfile.ZipFile(signed) as archive:
             props = properties(archive)
             verify_props(props, signed=True, variant=variant)
-        run(host / "ota_from_target_files", "-k", KEYS / "releasekey",
-            "--block", "--backup=true", signed, staged_ota)
-        with staged_ota.open("rb") as stream:
-            tag = date + hashlib.file_digest(stream, "sha256").hexdigest()[:4]
-        ota = output / f"vmax_joan-{code}-{tag}.zip"
-        if ota.exists():
-            raise RuntimeError(f"Refusing to overwrite release artifact: {ota}")
-        staged_ota = staged_ota.rename(Path(temporary) / ota.name)
-        staged_json = Path(temporary) / "update.json"
-        staged_json.write_text(
-            json.dumps(update_manifest(staged_ota, props, tag), indent=2) + "\n",
-            encoding="utf-8")
-        staged_ota.replace(ota)
-        staged_json.replace(output / "update.json")
-    print(f"\nINSTALL IN RECOVERY (ADB SIDELOAD): {ota}")
-    print(f"UPDATE MANIFEST: {output / 'update.json'}")
+            build = delta.TargetFiles(archive, props)
+            end = props["ro.build.version.incremental"]
+            if source:
+                package = output / "delta" / f"vmax_joan-{code}-{base}-to-{end}.zip"
+                try:
+                    record = delta.make_delta(build, source, package, work)
+                    delta.save_record(record)
+                    print(f"\nINSTALL ON {base} ONLY (ADB SIDELOAD): {package}")
+                    return
+                except delta.NeedFullOta as reason:
+                    print(f"\nNo delta possible, making a full OTA instead: {reason}", flush=True)
+                    for leftover in work.glob("delta*.zip"):
+                        leftover.unlink()
+            record = delta.build(build, work)
+        full_ota(host, signed, work, output, code, date, props)
+        delta.save_record(record)
 
 
 def main():
@@ -196,6 +260,9 @@ def main():
     signing = commands.add_parser("sign")
     signing.add_argument("target", type=Path)
     signing.add_argument("output", type=Path)
+    signing.add_argument("--delta-from", metavar="BUILD", help="make only a delta from this build")
+    base = commands.add_parser("delta-base", help="print the build a delta would start from")
+    base.add_argument("build", nargs="?")
     verify = commands.add_parser("verify")
     verify.add_argument("target", type=Path)
     verify.add_argument("--variant", choices=("user", "userdebug"), default="userdebug")
@@ -206,7 +273,9 @@ def main():
     if args.command == "keys":
         make_base_keys()
     elif args.command == "sign":
-        sign(args.target, args.output)
+        sign(args.target, args.output, args.delta_from)
+    elif args.command == "delta-base":
+        print(delta_base(args.build))
     elif args.command == "verify":
         with zipfile.ZipFile(args.target) as archive:
             verify_props(properties(archive), signed=True, variant=args.variant)
