@@ -192,9 +192,18 @@ def save_record(record):
     staged.replace(path)
 
 
+def all_records():
+    return (json.loads(gzip.decompress(p.read_bytes())) for p in RECORDS.glob("*.json.gz"))
+
+
 def newest_record():
-    found = [json.loads(gzip.decompress(p.read_bytes())) for p in RECORDS.glob("*.json.gz")]
-    return max(found, key=lambda r: r["timestamp"])["incremental"] if found else None
+    newest = max(all_records(), key=lambda r: r["timestamp"], default=None)
+    return newest and newest["incremental"]
+
+
+def find_record(timestamp):
+    found = [r["incremental"] for r in all_records() if r["timestamp"] == timestamp]
+    return load_record(found[0]) if found else None
 
 
 def ramdisk_files(data):
