@@ -4,9 +4,13 @@
 
 M=/mnt/vmax
 PARTS="system system_ext product vendor"
+T=/tmp/install
+BACKUP=/tmp/backupdir
 
+# The install script shows the error file on screen
 die() {
   echo "$1"
+  echo "$1" > $T/error
   release
   exit 1
 }
@@ -55,10 +59,41 @@ check_space() {
       have=0
       [ -f "$M/$p/$path" ] && have=$(($(stat -c %b "$M/$p/$path") / 2))
       [ "$size" -gt "$have" ] && need=$((need + size - have))
-    done < /tmp/install/delta.list
+    done < $T/delta.list
     free=$(df -k $M/$p | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
     [ "$free" -ge "$need" ] || die "$p needs $need KiB, has $free"
   done
+}
+
+# restored_whole <partition> <path>: an addon saved this exact file and will put it back
+restored_whole() {
+  case $1 in system) rel=$2 ;; *) rel=$1/$2 ;; esac
+  find $BACKUP -type f -path "*/$rel" 2>/dev/null | while read -r copy; do
+    cmp -s "$copy" "$M/$1/$2" && echo found
+  done | grep -q found
+}
+
+# Files the delta leaves alone must still be the ROM's: an addon would patch an edited one twice.
+# keep.<partition> holds their hashes. Missing files are fine, the user or an addon removed them.
+check_drift() {
+  for p in $PARTS; do
+    (cd $M/$p && sha256sum -c $T/keep.$p > $T/result.$p 2>/dev/null) &
+  done
+  wait
+  for p in $PARTS; do
+    [ "$(grep -cE ': (OK|FAILED)$' $T/result.$p)" = "$(grep -c . $T/keep.$p)" ] ||
+      die "Cannot verify the files on $p"
+    grep ': FAILED$' $T/result.$p | sed 's/: FAILED$//' | while read -r path; do
+      [ -e "$M/$p/$path" ] || [ -L "$M/$p/$path" ] || continue
+      restored_whole $p "$path" || echo "$p/$path"
+    done
+  done > $T/drift
+  [ -s $T/drift ] || return 0
+  cat $T/drift
+  rm -rf $BACKUP /tmp/addon.d
+  die "Modified system files: $(grep -c . $T/drift)
+$(head -n 5 $T/drift)
+Nothing was changed. Install the full update instead."
 }
 
 case "$1" in
@@ -73,6 +108,7 @@ case "$1" in
   mount)
     release
     attach
+    check_drift
   ;;
   unmount)
     sync

@@ -257,7 +257,7 @@ def metadata(path, entry):
 def scan(partition, image, before, skip):
     """Record a partition's files and, given the old record, find what turns old into new."""
     filesystem = Ext4(image)
-    after, files, dirs, links = {}, [], [], []
+    after, files, dirs, links, keep = {}, [], [], [], []
     for path, entry in sorted(filesystem.walk().items()):
         kind = stat.S_IFMT(entry.mode)
         if kind not in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
@@ -279,6 +279,8 @@ def scan(partition, image, before, skip):
                 raise NeedFullOta(f"GPU firmware changed: {path}")
             if changed or (partition != "vendor" and REFRESH.search(path)):
                 files.append((path, entry, data))
+            elif partition != "vendor" or not FIRMWARE.match(path):
+                keep.append(f"{now[-1]}  {path}\n")
         elif changed and kind == stat.S_IFDIR:
             dirs.append((path, entry, not last))
         elif changed:
@@ -288,7 +290,7 @@ def scan(partition, image, before, skip):
                sorted((before or {}).items(), reverse=True) if path not in after]
     if partition == "vendor" and any(FIRMWARE.match(path) for path, _ in removed):
         raise NeedFullOta("GPU firmware removed")
-    return after, (removed, dirs, links, files)
+    return after, (removed, dirs, links, files), keep
 
 
 def write_partition(partition, changes, package, script, listing):
@@ -351,6 +353,10 @@ def sign(source, target):
                     f"{key}.x509.pem", f"{key}.pk8", source, target], check=True)
 
 
+def run_tool(args):
+    return f'run_program("{TOOL}", {args}) == "0" || abort(read_file("/tmp/install/error"));'
+
+
 def start_script(devices, start, end):
     devices = devices.split(",")
     known = " || ".join(f'getprop("{prop}") == "{device}"' for device in devices
@@ -361,7 +367,7 @@ def start_script(devices, start, end):
             'set_metadata_recursive("/tmp/install", "uid", 0, "gid", 0, '
             '"dmode", 0755, "fmode", 0755);',
             *(f'map_partition("{p}");' for p in PARTITIONS),
-            f'assert(run_program("{TOOL}", "check", "{start}", "{end}") == "0");',
+            run_tool(f'"check", "{start}", "{end}"'),
             f'run_program({BACKUP.format("backup")});']
 
 
@@ -406,19 +412,22 @@ def build(target, work, source=None, package=None):
         if source["recovery"] == record["recovery"]:
             skip = RECOVERY
             print("recovery: only build values changed, skipped")
-        if source["odm"] != record["odm"]:
-            if source["odm"][0] != len(odm):
-                raise NeedFullOta("odm changed size")
+        odm_changed = source["odm"] != record["odm"]
+        if odm_changed and source["odm"][0] != len(odm):
+            raise NeedFullOta("odm changed size")
+        # Also refuses edited files, so it comes before the first write
+        script.append(run_tool('"mount"'))
+        if odm_changed:
             write_odm(odm, package, script)
-        script.append(f'assert(run_program("{TOOL}", "mount") == "0");')
     for partition in PARTITIONS:
         image = target.image(partition, work)
-        record["files"][partition], changes = scan(
+        record["files"][partition], changes, keep = scan(
             partition, image, source and source["files"][partition],
             skip if partition == "vendor" else ())
         image.unlink()
         if source:
             write_partition(partition, changes, package, script, listing)
+            package.writestr("install/keep." + partition, "".join(keep))
             print(f"{partition}: {len(changes[3])} files, {len(changes[0])} removed")
     if not source:
         return record
