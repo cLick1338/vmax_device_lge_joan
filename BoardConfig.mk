@@ -16,6 +16,8 @@ TARGET_BOOTANIMATION := $(DEVICE_PATH)/bootanimation/bootanimation.zip
 
 # Kernel
 TARGET_KERNEL_CONFIG := lineageos_joan_defconfig
+# Pin the kernel banner to its last commit, so unchanged kernels build identical images
+TARGET_KERNEL_ADDITIONAL_FLAGS := KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="$(shell TZ=UTC git -C kernel/lge/msm8998 log -1 --format=%cd --date=format-local:'%a %b %e %H:%M:%S UTC %Y')"
 ifeq ($(VMAX_LEAN),true)
 TARGET_KERNEL_CONFIG += vmax_lean.config
 endif
