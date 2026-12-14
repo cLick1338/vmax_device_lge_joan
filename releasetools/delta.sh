@@ -53,7 +53,7 @@ check_source() {
 # delta.list holds "<partition> <new KiB> <path>"; count growth against what is on the device
 check_space() {
   for p in $PARTS; do
-    need=512
+    need=256 # largest file delta.py writes aside before renaming (ATOMIC)
     while read -r part size path; do
       [ "$part" = "$p" ] || continue
       have=0
